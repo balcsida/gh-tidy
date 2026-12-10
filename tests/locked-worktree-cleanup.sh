@@ -67,22 +67,37 @@ repo="$tmp/unlocked-dirty"
 worktree="$tmp/unlocked-dirty-worktree"
 make_repo "$repo"
 add_worktree "$repo" "$worktree" topic
-echo scratch > "$worktree/untracked"
-echo edit >> "$worktree/README"
+mkdir "$worktree/scratch files"
+untracked=$'scratch files/line\nbreak'
+echo scratch > "$worktree/$untracked"
+echo staged > "$worktree/README"
+git -C "$worktree" add README
+echo unstaged >> "$worktree/README"
+echo ignored >> "$repo/.git/info/exclude"
+touch "$worktree/ignored"
 echo mine >> "$repo/README"
 git -C "$repo" stash push -q -m mine
+# Reject even transient writes to the shared stash while tidy runs.
+cat > "$repo/.git/hooks/reference-transaction" <<'HOOK'
+#!/bin/sh
+if [ "$1" = prepared ] && grep -q ' refs/stash$'; then exit 1; fi
+exit 0
+HOOK
+chmod +x "$repo/.git/hooks/reference-transaction"
 output=$(run_tidy "$repo")
 assert_missing "$worktree"
 assert_no_branch "$repo" topic
 [[ "$(git -C "$repo" stash list)" == "stash@{0}: On main: mine" ]] || fail "expected the user's stash untouched"
 saved=$(git -C "$repo" for-each-ref --format='%(refname)' refs/gh-tidy/leftovers/topic)
 [[ -n "$saved" ]] || fail "expected the changes saved under refs/gh-tidy/leftovers/topic"
-assert_contains "$output" "git stash apply $saved"
-# The restore command the output gives must bring back both kinds of change.
+assert_contains "$output" "git stash apply --index $saved"
+# Recover the original index, working copy, and untracked files.
 git -C "$repo" worktree add -q --detach "$tmp/restored" "$saved^1"
-git -C "$tmp/restored" stash apply -q "$saved"
-assert_contains "$(cat "$tmp/restored/untracked")" scratch
-assert_contains "$(cat "$tmp/restored/README")" edit
+git -C "$tmp/restored" stash apply --index -q "$saved"
+assert_contains "$(cat "$tmp/restored/$untracked")" scratch
+[[ "$(git -C "$tmp/restored" show :README)" == staged ]] || fail "expected only the staged edit in the index"
+[[ "$(cat "$tmp/restored/README")" == $'staged\nunstaged' ]] || fail "expected both edits in the working copy"
+[[ ! -e "$tmp/restored/ignored" ]] || fail "expected ignored files to be excluded"
 
 # Locked, a slash in the branch name, and a space in the path.
 repo="$tmp/dirty"
@@ -95,6 +110,28 @@ assert_missing "$worktree"
 assert_no_branch "$repo" feat/dirty
 assert_contains "$output" "?? dirty"
 [[ -n "$(git -C "$repo" for-each-ref refs/gh-tidy/leftovers/feat/dirty)" ]] || fail "expected the changes saved"
+
+# A rejected backup ref must leave the original files and staging intact.
+repo="$tmp/rejected-snapshot"
+worktree="$tmp/rejected-worktree"
+make_repo "$repo"
+add_worktree "$repo" "$worktree" topic
+echo staged > "$worktree/README"
+git -C "$worktree" add README
+echo unstaged >> "$worktree/README"
+touch "$worktree/untracked"
+cat > "$repo/.git/hooks/reference-transaction" <<'HOOK'
+#!/bin/sh
+if [ "$1" = prepared ] && grep -q ' refs/gh-tidy/leftovers/'; then exit 1; fi
+exit 0
+HOOK
+chmod +x "$repo/.git/hooks/reference-transaction"
+output=$(run_tidy "$repo")
+assert_contains "$output" "Unable to save"
+assert_branch "$repo" topic
+[[ "$(git -C "$worktree" show :README)" == staged ]] || fail "lost staged edit after save failure"
+[[ "$(cat "$worktree/README")" == $'staged\nunstaged' ]] || fail "lost working edit after save failure"
+[[ -e "$worktree/untracked" ]] || fail "lost untracked file after save failure"
 
 # Without --auto-delete-merged and no terminal to ask on, nothing is saved or removed.
 repo="$tmp/not-interactive"
@@ -242,8 +279,7 @@ assert_contains "$(cat "$worktree/scratch")" keep
 assert_contains "$(git -C "$worktree" diff --cached --name-only)" scratch
 [[ -z "$(git -C "$repo" for-each-ref refs/gh-tidy)" ]] || fail "expected no leftovers ref after restoring"
 
-# Only a submodule is dirty: 'stash push' saves nothing yet still exits 0.  The worktree
-# must be kept, and the user's own stash must not be mistaken for the save.
+# Changes inside a submodule cannot be captured in the superproject snapshot.
 repo="$tmp/dirty-submodule"
 worktree="$tmp/dirty-submodule-worktree"
 make_repo "$repo"

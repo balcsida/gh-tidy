@@ -9,7 +9,7 @@
 * Runs 'git gc' to clean up unnecessary files & optimize your local repo
 * Checks your local branches for ones that show as merged to master, and asks for your permission to delete them
 * Checks your local branches for ones that have their corresponding pull requests merged, and asks for your permission to delete them
-* Checks your worktrees for ones whose HEAD has landed (it's in master, or it's the head of a merged pull request), and asks for your permission to remove them along with their branches. Uncommitted changes in such a worktree are saved first rather than deleted, each set to a `refs/gh-tidy/leftovers/<branch>/<id>` ref: `git for-each-ref refs/gh-tidy` lists them, `git stash apply <ref>` restores one, and `git update-ref -d <ref>` deletes one, since they are kept until you do. Ignored files (build output, `.env`, `node_modules`) are not saved, and go with the worktree as they always have. Detached, unlanded, and unverifiable worktrees are left intact, and a locked worktree whose directory is gone is only removed when you confirm it
+* Offers to remove landed worktrees and their branches after saving any uncommitted changes.
 * If flagged, rebases all your local branches to the latest master
 
 ## Installation
@@ -30,6 +30,23 @@ gh tidy
 and it will checkout master/main, pull the latest, and clean up branches for you (with your permission, of course).
 
 If your repo doesn't _have_ a master/main branch, you can specify your trunk branch with the `--trunk <branchname>` parameter
+
+### Worktree cleanup
+
+A worktree has landed when its HEAD is part of trunk or is the head of a merged pull request.
+`gh tidy` keeps detached, unlanded, and unverifiable worktrees. It asks before removing a
+locked worktree whose directory is missing.
+
+Clean worktrees can be removed immediately. Before removing a dirty worktree, `gh tidy`
+saves staged edits, unstaged edits, and untracked files under `refs/gh-tidy/leftovers/<branch>/<id>`.
+If it cannot save the changes, it keeps the worktree. Ignored files, such as `.env` and
+`node_modules`, go away with the worktree and are excluded from the snapshot.
+
+Snapshots are kept until you delete them. Use the ref printed during cleanup in these commands.
+
+* `git for-each-ref refs/gh-tidy/leftovers` lists the snapshots.
+* `git stash apply --index <ref>` restores the files and their staged state in the current worktree.
+* `git update-ref -d <ref>` deletes a snapshot once you no longer need it.
 
 ### Non-interactive use
 
@@ -54,9 +71,8 @@ Example post-merge hook (`.git/hooks/post-merge`):
 GH_TIDY_AUTO_DELETE_MERGED=true gh tidy --skip-update-check --skip-gc
 ```
 
-Merged branches are still protected by the same safety checks as interactive mode: trunk
-branches, branches missing locally, and branches checked out in another worktree are never
-deleted.
+In non-interactive mode, `gh tidy` can remove eligible landed worktrees and then delete their
+local branches. It protects trunk and branches still checked out in a retained worktree.
 
 ## Troubleshooting
 If you get an error such as:
