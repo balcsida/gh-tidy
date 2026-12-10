@@ -12,14 +12,14 @@ Tidies your work space!
     * Runs 'git gc' to clean up unnecessary files & optimize your local repo
     * Checks your local branches for ones that show as merged to master, and asks for your permission to delete them
     * Checks your local branches for ones that have their corresponding pull requests merged, and asks for your permission to delete them
-    * Offers to remove landed worktrees and their branches. If a worktree has uncommitted changes, asks before discarding them without a backup.
+    * Offers to remove landed worktrees and their branches. Confirm to discard uncommitted changes without a backup.
     * Prunes worktrees whose directories are gone, and asks about locked ones that pruning can't reach
 
 Options:
     --rebase-all
 	Rebases all your local branches to the latest master.
     --auto-delete-merged
-	Automatically delete merged branches and landed worktrees, saving any uncommitted changes in those worktrees first, without prompting (for non-interactive use, e.g. cron, CI, post-merge hooks).
+	Delete merged branches and landed worktrees without prompting. Back up staged, unstaged, and untracked files before removing a dirty worktree.
     --skip-gc
 	Skips the 'git gc' step (which executes by default)
     --skip-prune

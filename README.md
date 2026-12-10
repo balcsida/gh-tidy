@@ -34,49 +34,33 @@ If your repo doesn't _have_ a master/main branch, you can specify your trunk bra
 ### Worktree cleanup
 
 A worktree has landed when its HEAD is part of trunk or is the head of a merged pull request.
-`gh tidy` keeps detached, unlanded, and unverifiable worktrees. It asks before removing a
-locked worktree whose directory is missing.
+If a landed worktree has uncommitted changes, cleanup depends on how you run `gh tidy`.
 
-When a landed worktree has uncommitted changes, interactive cleanup lists the changes and
-asks whether to discard them and remove the worktree without a backup. Answer `y` to
-remove it or `n` to keep the worktree and its changes.
+* **Interactive** — Review the listed changes. Answer `y` to discard them and remove the worktree without a backup, or `n` to keep it.
+* **Automatic** (`--auto-delete-merged`) — Save staged edits, unstaged edits, and untracked files before removal. If the backup fails, keep the worktree.
 
-With `--auto-delete-merged`, cleanup saves staged edits, unstaged edits, and untracked files
-under `refs/gh-tidy/leftovers/<branch>/<id>` before removing a dirty worktree. If it cannot
-save the changes, it keeps the worktree. In both modes, removing a worktree also deletes
-ignored files such as `.env` and `node_modules`. Automatic backups exclude ignored files.
+Removing a worktree deletes ignored files such as `.env`, even in automatic mode.
+Automatic backups stay under `refs/gh-tidy/leftovers` until you delete them.
+Use the ref printed during cleanup to restore or delete a backup.
 
-Snapshots are kept until you delete them. Use the ref printed during cleanup in these commands.
+```sh
+git for-each-ref refs/gh-tidy/leftovers  # List backups
+git stash apply --index <ref>            # Restore files and staging
+git update-ref -d <ref>                  # Delete the backup
+```
 
-* `git for-each-ref refs/gh-tidy/leftovers` lists the snapshots.
-* `git stash apply --index <ref>` restores the files and their staged state in the current worktree.
-* `git update-ref -d <ref>` deletes a snapshot once you no longer need it.
+Cleanup keeps detached worktrees and those whose HEAD cannot be confirmed as landed.
+A locked worktree with a missing directory requires interactive confirmation.
+Branch cleanup protects trunk and branches checked out in a retained worktree.
 
 ### Non-interactive use
 
-For cron jobs, CI runners, post-merge git hooks, and other non-interactive contexts where the
-interactive `(y/n)` prompts would hang, pass `--auto-delete-merged`:
+For cron, CI, or a post-merge hook, pass `--auto-delete-merged` or set
+`GH_TIDY_AUTO_DELETE_MERGED=true`. Without either, cleanup skips prompts when stdin has no terminal.
 
 ```sh
 gh tidy --auto-delete-merged --skip-update-check --skip-gc
 ```
-
-Or set the environment variable to keep your scripts flag-free:
-
-```sh
-export GH_TIDY_AUTO_DELETE_MERGED=true
-gh tidy
-```
-
-Example post-merge hook (`.git/hooks/post-merge`):
-
-```sh
-#!/usr/bin/env bash
-GH_TIDY_AUTO_DELETE_MERGED=true gh tidy --skip-update-check --skip-gc
-```
-
-In non-interactive mode, `gh tidy` can remove eligible landed worktrees and then delete their
-local branches. It protects trunk and branches still checked out in a retained worktree.
 
 ## Troubleshooting
 If you get an error such as:
