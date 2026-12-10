@@ -146,6 +146,47 @@ assert_contains "$output" "Not interactive, skipping"
 assert_branch "$repo" topic
 [[ -z "$(git -C "$repo" for-each-ref refs/gh-tidy)" ]] || fail "expected nothing saved without consent"
 
+# Give the normal CLI a terminal for its single-key confirmations.
+run_interactive() {
+  (cd "$repo" && GH_TIDY_DEV_MODE=true GH_TIDY_AUTO_DELETE_MERGED=false \
+    python3 - "$1" "$script_dir/gh-tidy" --skip-gc --skip-prune --skip-update-check --trunk main <<'PY'
+import os
+import pty
+import subprocess
+import sys
+
+master, terminal = pty.openpty()
+os.write(master, (sys.argv[1] + "\n").encode())
+subprocess.run(sys.argv[2:], stdin=terminal, stderr=subprocess.STDOUT, check=True, timeout=30)
+PY
+  )
+}
+
+repo="$tmp/interactive"
+worktree="$tmp/interactive-worktree"
+make_repo "$repo"
+add_locked_worktree "$repo" "$worktree" topic
+echo staged > "$worktree/README"
+git -C "$worktree" add README
+echo unstaged >> "$worktree/README"
+touch "$worktree/scratch"
+output=$(run_interactive n)
+assert_contains "$output" "MM README"
+assert_contains "$output" "?? scratch"
+assert_contains "$output" "without a backup"
+assert_branch "$repo" topic
+assert_contains "$(git -C "$repo" worktree list --porcelain)" "locked test"
+[[ "$(git -C "$worktree" show :README)" == staged ]] || fail "lost staged edit after declining"
+[[ "$(cat "$worktree/README")" == $'staged\nunstaged' ]] || fail "lost working edit after declining"
+[[ -e "$worktree/scratch" ]] || fail "lost untracked file after declining"
+[[ -z "$(git -C "$repo" for-each-ref refs/gh-tidy/leftovers)" ]] || fail "unexpected backup after declining"
+
+# Confirm both worktree removal and the subsequent branch deletion.
+output=$(run_interactive yy)
+assert_missing "$worktree"
+assert_no_branch "$repo" topic
+[[ -z "$(git -C "$repo" for-each-ref refs/gh-tidy/leftovers refs/stash)" ]] || fail "unexpected interactive backup"
+
 repo="$tmp/unlanded"
 worktree="$tmp/unlanded-worktree"
 make_repo "$repo"

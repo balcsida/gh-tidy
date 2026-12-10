@@ -9,7 +9,7 @@
 * Runs 'git gc' to clean up unnecessary files & optimize your local repo
 * Checks your local branches for ones that show as merged to master, and asks for your permission to delete them
 * Checks your local branches for ones that have their corresponding pull requests merged, and asks for your permission to delete them
-* Offers to remove landed worktrees and their branches after saving any uncommitted changes.
+* Offers to remove landed worktrees and their branches.
 * If flagged, rebases all your local branches to the latest master
 
 ## Installation
@@ -37,10 +37,14 @@ A worktree has landed when its HEAD is part of trunk or is the head of a merged 
 `gh tidy` keeps detached, unlanded, and unverifiable worktrees. It asks before removing a
 locked worktree whose directory is missing.
 
-Clean worktrees can be removed immediately. Before removing a dirty worktree, `gh tidy`
-saves staged edits, unstaged edits, and untracked files under `refs/gh-tidy/leftovers/<branch>/<id>`.
-If it cannot save the changes, it keeps the worktree. Ignored files, such as `.env` and
-`node_modules`, go away with the worktree and are excluded from the snapshot.
+When a landed worktree has uncommitted changes, interactive cleanup lists the changes and
+asks whether to discard them and remove the worktree without a backup. Answer `y` to
+remove it or `n` to keep the worktree and its changes.
+
+With `--auto-delete-merged`, cleanup saves staged edits, unstaged edits, and untracked files
+under `refs/gh-tidy/leftovers/<branch>/<id>` before removing a dirty worktree. If it cannot
+save the changes, it keeps the worktree. In both modes, removing a worktree also deletes
+ignored files such as `.env` and `node_modules`. Automatic backups exclude ignored files.
 
 Snapshots are kept until you delete them. Use the ref printed during cleanup in these commands.
 

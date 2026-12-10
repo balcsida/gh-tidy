@@ -12,7 +12,7 @@ Tidies your work space!
     * Runs 'git gc' to clean up unnecessary files & optimize your local repo
     * Checks your local branches for ones that show as merged to master, and asks for your permission to delete them
     * Checks your local branches for ones that have their corresponding pull requests merged, and asks for your permission to delete them
-    * Removes worktrees whose HEAD has landed, along with their branches, saving any uncommitted changes in them first
+    * Offers to remove landed worktrees and their branches. If a worktree has uncommitted changes, asks before discarding them without a backup.
     * Prunes worktrees whose directories are gone, and asks about locked ones that pruning can't reach
 
 Options:
@@ -301,11 +301,12 @@ function head_is_merged() {
 # removal must leave the lock exactly as it found it.
 function remove_worktree() {
     local path="$1" locked="$2"
+    shift 2
     if [[ "$locked" == "1" ]] && ! git worktree unlock "$path"; then
         red "Unable to unlock locked worktree '$path'."
         return 1
     fi
-    if git worktree remove "$path"; then
+    if git worktree remove "$@" "$path"; then
         green "Removed worktree '$path'."
         return 0
     fi
@@ -426,8 +427,6 @@ while IFS=$'\t' read -r -u 3 worktree_path worktree_branch worktree_locked; do
             yellow "Keeping worktree '$worktree_path' (unverifiable HEAD)."
             continue
         fi
-        # Landed first: uncommitted changes in a landed worktree are saved, not a reason
-        # to keep it, and an unlanded one is kept whatever its state.
         head_is_merged "$worktree_head" && merge_check=0 || merge_check=$?
         if [[ $merge_check -eq 2 ]]; then
             yellow "Keeping worktree '$worktree_path' (GitHub lookup failed; HEAD is unverifiable)."
@@ -444,23 +443,27 @@ while IFS=$'\t' read -r -u 3 worktree_path worktree_branch worktree_locked; do
             removal_reason="clean, landed HEAD"
             removal_prompt="Worktree ${worktree_path} is clean with a landed HEAD - remove it?"
         else
-            git -C "$worktree_path" status --short | sed 's/^/    /'
+            printf '%s\n' "$worktree_status" | sed 's/^/    /'
             removal_reason="landed HEAD; saving the uncommitted changes above first"
-            removal_prompt="Worktree ${worktree_path} has a landed HEAD - save the uncommitted changes above and remove it?"
+            removal_prompt="Worktree ${worktree_path} has a landed HEAD - discard the changes listed above without a backup and remove it?"
         fi
+        leftovers_ref=
+        remove_options=()
         if "$AUTO_DELETE_MERGED"; then
             yellow "Auto-removing worktree '$worktree_path' ($removal_reason)"
+            if [[ -n "$worktree_status" ]] && ! leftovers_ref=$(save_leftovers "$worktree_path" "$worktree_branch"); then
+                red "Unable to save the uncommitted changes in '$worktree_path'; keeping it."
+                continue
+            fi
         elif ! confirm "$removal_prompt"; then
             continue
-        fi
-        if [[ -n "$worktree_status" ]] && ! leftovers_ref=$(save_leftovers "$worktree_path" "$worktree_branch"); then
-            red "Unable to save the uncommitted changes in '$worktree_path'; keeping it."
-            continue
-        fi
-        if remove_worktree "$worktree_path" "$worktree_locked"; then
-            [[ -z "$worktree_status" ]] || green "Saved its uncommitted changes as '$leftovers_ref' (restore: git stash apply --index $leftovers_ref)."
-            delete_landed_branch "$worktree_branch" || true
         elif [[ -n "$worktree_status" ]]; then
+            remove_options=(--force)
+        fi
+        if remove_worktree "$worktree_path" "$worktree_locked" "${remove_options[@]}"; then
+            [[ -z "$leftovers_ref" ]] || green "Saved its uncommitted changes as '$leftovers_ref' (restore: git stash apply --index $leftovers_ref)."
+            delete_landed_branch "$worktree_branch" || true
+        elif [[ -n "$leftovers_ref" ]]; then
             # A failed removal must leave the worktree as it found it, changes included.
             { git -C "$worktree_path" stash apply --index --quiet "$leftovers_ref" && git update-ref -d "$leftovers_ref"; } \
                 || red "Unable to restore the uncommitted changes in '$worktree_path'; they are saved as '$leftovers_ref'."
