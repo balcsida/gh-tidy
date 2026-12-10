@@ -12,14 +12,14 @@ Tidies your work space!
     * Runs 'git gc' to clean up unnecessary files & optimize your local repo
     * Checks your local branches for ones that show as merged to master, and asks for your permission to delete them
     * Checks your local branches for ones that have their corresponding pull requests merged, and asks for your permission to delete them
-    * Offers to remove landed worktrees and their branches. Confirm to discard uncommitted changes without a backup.
+    * Offers to remove landed worktrees and their branches. Prompts before discarding changes.
     * Prunes worktrees whose directories are gone, and asks about locked ones that pruning can't reach
 
 Options:
     --rebase-all
 	Rebases all your local branches to the latest master.
     --auto-delete-merged
-	Delete merged branches and landed worktrees without prompting. Back up staged, unstaged, and untracked files before removing a dirty worktree.
+	Delete merged branches and landed worktrees without prompting. Back up uncommitted changes first (excluding ignored files).
     --skip-gc
 	Skips the 'git gc' step (which executes by default)
     --skip-prune
@@ -242,13 +242,7 @@ function get_worktree_branches() {
       '
 }
 
-# Every worktree except the main one, as "<path>TAB<branch>TAB<locked>".  A worktree
-# holds its branch hostage - git refuses to delete a checked-out branch - so a
-# worktree whose work has landed keeps a dead branch alive indefinitely.  Locked
-# ones are worse still: a lock (set by an IDE, editor, or backup/sync tool) also
-# excludes them from 'git worktree prune', so they linger even once their directory
-# is gone.  Each entry is only ever removed after proving it landed and saving any
-# uncommitted changes in it.
+# List linked worktrees as "<path>TAB<branch>TAB<locked>".
 function get_prunable_worktrees() {
   git worktree list --porcelain 2>/dev/null \
     | awk -v OFS='\t' '
@@ -319,51 +313,45 @@ function remove_worktree() {
     return 1
 }
 
-# Build the same commit layout that `git stash apply --index` reads: HEAD,
-# the saved index, and (when present) a separate root commit for untracked files.
+# A stash has one tree for tracked files and parents for HEAD, the index, and
+# untracked files. Build it directly so the user's stash stack stays untouched.
 function save_leftovers() (
     set -o pipefail
-    local path="$1" branch="$2" tmp head head_tree index_file index_tree index_commit
-    local work_tree untracked_tree untracked_commit combined_tree saved ref parents
+    local path="$1" branch="$2" head="$3" tmp index_file head_tree index_tree work_tree
+    local untracked_tree untracked_commit index_commit saved ref combined_tree
     cd -- "$path" || return 1
     tmp=$(mktemp -d) || return 1
     trap 'rm -rf -- "$tmp"' EXIT
 
-    head=$(git rev-parse HEAD) || return 1
-    head_tree=$(git rev-parse "$head^{tree}") || return 1
     index_file=$(git rev-parse --git-path index) || return 1
     git ls-files --others --exclude-standard -z > "$tmp/paths" || return 1
+    export GIT_INDEX_FILE="$tmp/index"
+    git update-index --add -z --stdin < "$tmp/paths" || return 1
+    untracked_tree=$(git write-tree) || return 1
+    # Git can skip embedded repositories. Check every path before cleanup.
+    git ls-tree -rz --name-only "$untracked_tree" | cmp -s - "$tmp/paths" || return 1
 
-    # Keep index flags such as skip-worktree while collecting tracked edits.
-    cp -- "$index_file" "$tmp/tracked" || return 1
-    export GIT_INDEX_FILE="$tmp/tracked"
+    # Preserve index flags such as skip-worktree while collecting tracked edits.
+    cp -- "$index_file" "$GIT_INDEX_FILE" || return 1
     index_tree=$(git write-tree) || return 1
-    git add -u -- . || return 1
+    git add -u || return 1
     work_tree=$(git write-tree) || return 1
+    head_tree=$(git rev-parse "$head^{tree}") || return 1
     if [[ ! -s "$tmp/paths" && "$work_tree" == "$index_tree" && "$index_tree" == "$head_tree" ]]; then
         return 1
     fi
+    git read-tree --prefix= "$untracked_tree" || return 1
+    git update-index -q --refresh || return 1
+    combined_tree=$(git write-tree) || return 1
+
+    untracked_commit=$(git commit-tree "$untracked_tree" -m "untracked files from $path") || return 1
     index_commit=$(git commit-tree "$index_tree" -p "$head" -m "index from $path") || return 1
-    parents=(-p "$head" -p "$index_commit")
-    if [[ -s "$tmp/paths" ]]; then
-        GIT_INDEX_FILE="$tmp/untracked" git update-index --add -z --stdin < "$tmp/paths" || return 1
-        untracked_tree=$(GIT_INDEX_FILE="$tmp/untracked" git write-tree) || return 1
-        # Git can skip an embedded repository. Keep the worktree if any listed
-        # path is missing from the snapshot.
-        git ls-tree -rz --name-only "$untracked_tree" | cmp -s - "$tmp/paths" || return 1
-        untracked_commit=$(git commit-tree "$untracked_tree" -m "untracked files from $path") || return 1
-        parents+=(-p "$untracked_commit")
-        # The temporary index used for cleanup must describe the exact files saved.
-        git ls-tree -rz "$untracked_tree" | git update-index -z --index-info || return 1
-        git update-index -q --refresh || return 1
-    fi
-    saved=$(git commit-tree "$work_tree" "${parents[@]}" -m "gh-tidy: leftovers from $path") || return 1
-    ref="refs/gh-tidy/leftovers/$branch/$(git rev-parse --short "$saved")"
+    saved=$(git commit-tree "$work_tree" -p "$head" -p "$index_commit" -p "$untracked_commit" -m "gh-tidy: leftovers from $path") || return 1
+    ref="refs/gh-tidy/leftovers/$branch/$saved"
     git update-ref "$ref" "$saved" '' || return 1
 
-    # Use two-tree merges so cleanup only reverses saved changes in the working
-    # files and the real index. Ordinary worktree removal checks for any leftovers.
-    if ! combined_tree=$(git write-tree) || ! git read-tree --no-recurse-submodules -m -u "$combined_tree" "$head" ||
+    # Reverse only the saved changes. A normal worktree removal checks for new ones.
+    if [[ "$(git rev-parse HEAD)" != "$head" ]] || ! git read-tree --no-recurse-submodules -m -u "$combined_tree" "$head" ||
         ! GIT_INDEX_FILE="$index_file" git read-tree -i -m "$index_tree" "$head"; then
         echo "Cleanup failed in '$path'. The recovery snapshot is '$ref'." >&2
         return 1
@@ -383,6 +371,41 @@ function confirm() {
     read -p $'\e[93m'"${prompt} (y/n) "$'\e[0m' -n 1 -r
     echo
     [[ $REPLY =~ ^[Yy]$ ]]
+}
+
+function remove_landed_worktree() {
+    local path="$1" locked="$2" branch="$3" head="$4" status ref
+    if ! status=$(git -C "$path" status --porcelain --untracked-files=all); then
+        yellow "Keeping worktree '$path' (unable to inspect status)."
+        return 1
+    fi
+    if [[ -z "$status" ]]; then
+        "$AUTO_DELETE_MERGED" || confirm "Remove clean, landed worktree '$path'?" || return 1
+        remove_worktree "$path" "$locked"
+        return
+    fi
+
+    printf '%s\n' "$status"
+    if ! "$AUTO_DELETE_MERGED"; then
+        confirm "Discard the changes above without a backup and remove '$path'?" || return 1
+        remove_worktree "$path" "$locked" --force
+        return
+    fi
+
+    if ! ref=$(save_leftovers "$path" "$branch" "$head"); then
+        red "Unable to save and clean '$path'. Keeping the worktree."
+        return 1
+    fi
+    if remove_worktree "$path" "$locked"; then
+        printf 'Restore changes with: git stash apply --index %q\n' "$ref"
+        return 0
+    fi
+    if git -C "$path" stash apply --index --quiet "$ref"; then
+        git update-ref -d "$ref" || red "Backup retained at '$ref'."
+    else
+        red "Could not restore changes in '$path'. Backup retained at '$ref'."
+    fi
+    return 1
 }
 
 # Removing a worktree leaves its branch behind.  We already proved the branch's
@@ -435,38 +458,8 @@ while IFS=$'\t' read -r -u 3 worktree_path worktree_branch worktree_locked; do
             yellow "Keeping worktree '$worktree_path' (HEAD is not landed)."
             continue
         fi
-        if ! worktree_status=$(git -C "$worktree_path" status --porcelain --untracked-files=all 2>/dev/null); then
-            yellow "Keeping worktree '$worktree_path' (unable to inspect status)."
-            continue
-        fi
-        if [[ -z "$worktree_status" ]]; then
-            removal_reason="clean, landed HEAD"
-            removal_prompt="Worktree ${worktree_path} is clean with a landed HEAD - remove it?"
-        else
-            printf '%s\n' "$worktree_status" | sed 's/^/    /'
-            removal_reason="landed HEAD; saving the uncommitted changes above first"
-            removal_prompt="Worktree ${worktree_path} has a landed HEAD - discard the changes listed above without a backup and remove it?"
-        fi
-        leftovers_ref=
-        remove_options=()
-        if "$AUTO_DELETE_MERGED"; then
-            yellow "Auto-removing worktree '$worktree_path' ($removal_reason)"
-            if [[ -n "$worktree_status" ]] && ! leftovers_ref=$(save_leftovers "$worktree_path" "$worktree_branch"); then
-                red "Unable to save the uncommitted changes in '$worktree_path'; keeping it."
-                continue
-            fi
-        elif ! confirm "$removal_prompt"; then
-            continue
-        elif [[ -n "$worktree_status" ]]; then
-            remove_options=(--force)
-        fi
-        if remove_worktree "$worktree_path" "$worktree_locked" "${remove_options[@]}"; then
-            [[ -z "$leftovers_ref" ]] || green "Saved its uncommitted changes as '$leftovers_ref' (restore: git stash apply --index $leftovers_ref)."
+        if remove_landed_worktree "$worktree_path" "$worktree_locked" "$worktree_branch" "$worktree_head"; then
             delete_landed_branch "$worktree_branch" || true
-        elif [[ -n "$leftovers_ref" ]]; then
-            # A failed removal must leave the worktree as it found it, changes included.
-            { git -C "$worktree_path" stash apply --index --quiet "$leftovers_ref" && git update-ref -d "$leftovers_ref"; } \
-                || red "Unable to restore the uncommitted changes in '$worktree_path'; they are saved as '$leftovers_ref'."
         fi
         continue
     fi

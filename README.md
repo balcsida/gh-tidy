@@ -33,33 +33,28 @@ If your repo doesn't _have_ a master/main branch, you can specify your trunk bra
 
 ### Worktree cleanup
 
-A worktree has landed when its HEAD is part of trunk or is the head of a merged pull request.
-If a landed worktree has uncommitted changes, cleanup depends on how you run `gh tidy`.
+`gh tidy` offers to remove a worktree if its branch tip is in trunk or matches
+the head of a merged pull request. It lists any uncommitted changes and asks
+whether to discard them without a backup. Branch deletion has a separate prompt.
+Trunk and branches in retained worktrees stay protected.
 
-* **Interactive** — Review the listed changes. Answer `y` to discard them and remove the worktree without a backup, or `n` to keep it.
-* **Automatic** (`--auto-delete-merged`) — Save staged edits, unstaged edits, and untracked files before removal. If the backup fails, keep the worktree.
-
-Removing a worktree deletes ignored files such as `.env`, even in automatic mode.
-Automatic backups stay under `refs/gh-tidy/leftovers` until you delete them.
-Use the ref printed during cleanup to restore or delete a backup.
-
-```sh
-git for-each-ref refs/gh-tidy/leftovers  # List backups
-git stash apply --index <ref>            # Restore files and staging
-git update-ref -d <ref>                  # Delete the backup
-```
-
-Cleanup keeps detached worktrees and those whose HEAD cannot be confirmed as landed.
-A locked worktree with a missing directory requires interactive confirmation.
-Branch cleanup protects trunk and branches checked out in a retained worktree.
+Cleanup skips detached worktrees and unverified tips. A missing locked worktree
+requires interactive confirmation. Removing a worktree deletes ignored files such
+as `.env`, even in automatic mode.
 
 ### Non-interactive use
 
-For cron, CI, or a post-merge hook, pass `--auto-delete-merged` or set
-`GH_TIDY_AUTO_DELETE_MERGED=true`. Without either, cleanup skips prompts when stdin has no terminal.
+Use `gh tidy --auto-delete-merged` or set `GH_TIDY_AUTO_DELETE_MERGED=true` for
+unattended cleanup. Otherwise, prompts are skipped when stdin has no terminal.
+
+Automatic cleanup saves staged, unstaged, and untracked files before removing a
+dirty worktree. If the backup fails, the worktree stays. Backups exclude ignored
+files and persist until you delete them. Use the ref printed during cleanup.
 
 ```sh
-gh tidy --auto-delete-merged --skip-update-check --skip-gc
+git for-each-ref --format='%(refname)' refs/gh-tidy/leftovers
+git stash apply --index <ref>   # Restore files and staging in a clean worktree
+git update-ref -d <ref>         # Delete the backup
 ```
 
 ## Troubleshooting
